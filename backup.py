@@ -377,6 +377,8 @@ def run_backup_job(job: BackupJob):
         raise RuntimeError(f"Backup command failed with a nonzero return code.")
 
     if running_dependents:
+        dep_start_time = time.time()
+
         logging.info(
             f"Starting dependents ({len(running_dependents)}/{len(job['dependents'])} dependents)"
         )
@@ -408,7 +410,7 @@ def run_backup_job(job: BackupJob):
             time.sleep(0.1)
 
         logging.info(
-            f"Dependents were started in {time.time() - start_time:.2f} seconds."
+            f"Dependents were started in {time.time() - dep_start_time:.2f} seconds."
         )
 
     logging.info(

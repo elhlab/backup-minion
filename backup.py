@@ -270,28 +270,29 @@ def load_config():
             sources[archive] = source
 
         dependents: list[str] = []
-        for dependent in job["dependents"]:
-            if not isinstance(dependent, str):
-                raise ValueError(
-                    f"Job '{id}': Dependent '{dependent}' is not a valid machine identifier."
-                )
+        if "dependents" in job:
+            for dependent in job["dependents"]:
+                if not isinstance(dependent, str):
+                    raise ValueError(
+                        f"Job '{id}': Dependent '{dependent}' is not a valid machine identifier."
+                    )
 
-            dependent_type, dependent_id = dependent.upper().split(":")
-            if dependent_type not in ["VM", "CT"]:
-                raise ValueError(
-                    f"Job '{id}': Dependent type '{dependent_type}' is not valid. Must be 'VM' or 'CT'."
-                )
+                dependent_type, dependent_id = dependent.upper().split(":")
+                if dependent_type not in ["VM", "CT"]:
+                    raise ValueError(
+                        f"Job '{id}': Dependent type '{dependent_type}' is not valid. Must be 'VM' or 'CT'."
+                    )
 
-            if any(char not in string.digits for char in dependent_id):
-                raise ValueError(
-                    f"Job '{id}': Dependent id '{dependent_id}' is not a valid number."
-                )
+                if any(char not in string.digits for char in dependent_id):
+                    raise ValueError(
+                        f"Job '{id}': Dependent id '{dependent_id}' is not a valid number."
+                    )
 
-            status = machine_status(dependent)
-            if status is None:
-                raise ValueError(f"Job '{id}': Dependent '{dependent}' does not exist.")
+                status = machine_status(dependent)
+                if status is None:
+                    raise ValueError(f"Job '{id}': Dependent '{dependent}' does not exist.")
 
-            dependents.append(dependent)
+                dependents.append(dependent)
 
         jobs.append({"id": id, "sources": sources, "dependents": dependents})
 

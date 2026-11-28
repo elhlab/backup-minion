@@ -21,8 +21,7 @@ for name in ["PBS_PASSWORD", "PBS_REPOSITORY", "PBS_FINGERPRINT"]:
         raise ValueError(f"Missing required enviromental variable '{name}'")
 
 CONF_FILE = "./conf.yaml"
-VM_START_TIMEOUT_SECONDS = 60
-VM_SHUTDOWN_TIMEOUT_SECONDS = 60
+VM_SHUTDOWN_TIMEOUT_SECONDS = 600
 
 ALLOWED_ARCHIVE_TYPES = ["pxar", "img", "conf", "log"]
 ALLOWED_ARCHIVE_CHARS = string.ascii_letters + string.digits + "-_"
@@ -157,7 +156,13 @@ def machine_status(machine_something: str, ensure_valid: bool = False):
 def qm_stop(vmid: int):
     logging.info(f"Stopping virtual machine '{vmid}'")
     result = subprocess.run(
-        ["qm", "stop", str(vmid)],
+        [
+            "qm",
+            "shutdown",
+            str(vmid),
+            "--timeout",
+            str(VM_SHUTDOWN_TIMEOUT_SECONDS),
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -171,7 +176,13 @@ def qm_stop(vmid: int):
 def ct_stop(ctid: int):
     logging.info(f"Stopping container '{ctid}'")
     result = subprocess.run(
-        ["pct", "stop", str(ctid)],
+        [
+            "pct",
+            "shutdown",
+            str(ctid),
+            "--timeout",
+            str(VM_SHUTDOWN_TIMEOUT_SECONDS),
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -324,30 +335,6 @@ def run_backup_job(job: BackupJob):
         for dependent in running_dependents:
             stop_machine(dependent)
 
-        timeout_at = time.time() + VM_SHUTDOWN_TIMEOUT_SECONDS
-        logging.info(
-            f"Waiting for dependents to shutdown (timeout={VM_SHUTDOWN_TIMEOUT_SECONDS})"
-        )
-
-        while True:
-            inactive_machines = [
-                item
-                for item in list_machines().values()
-                if item[0] in job["dependents"] and item[2] == "running"
-            ]
-            if len(inactive_machines) == 0:
-                break
-
-            if time.time() > timeout_at:
-                raise RuntimeError(
-                    f"Unable to stop one or more machines within the specified timeout.\n\t"
-                    ", ".join(
-                        f"{machine[0]} - {machine[2]}" for machine in inactive_machines
-                    ),
-                )
-
-            time.sleep(0.1)
-
         logging.info(
             f"Dependents were shutdown in {time.time() - start_time:.2f} seconds."
         )
@@ -385,30 +372,6 @@ def run_backup_job(job: BackupJob):
         )
         for dependent in running_dependents:
             start_machine(dependent)
-
-        timeout_at = time.time() + VM_START_TIMEOUT_SECONDS
-        logging.info(
-            f"Waiting for dependents to start (timeout={VM_START_TIMEOUT_SECONDS})"
-        )
-
-        while True:
-            inactive_machines = [
-                item
-                for item in list_machines().values()
-                if item[0] in job["dependents"] and item[2] != "running"
-            ]
-            if len(inactive_machines) == 0:
-                break
-
-            if time.time() > timeout_at:
-                raise RuntimeError(
-                    f"Unable to start one or more machines within the specified timeout.\n\t"
-                    ", ".join(
-                        f"{machine[0]} - {machine[2]}" for machine in inactive_machines
-                    ),
-                )
-
-            time.sleep(0.1)
 
         logging.info(
             f"Dependents were started in {time.time() - dep_start_time:.2f} seconds."

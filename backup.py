@@ -331,82 +331,85 @@ def run_backup_job(job: BackupJob):
         if status == "running":
             running_dependents.append(dependent)
 
-    if running_dependents:
-        logging.info(
-            f"Stopping running dependents ({len(running_dependents)} running dependents)"
+    stopped: list[str] = []
+    try:
+        if running_dependents:
+            logging.info(
+                f"Stopping running dependents ({len(running_dependents)} running dependents)"
+            )
+
+            with ThreadPoolExecutor() as pool:
+                futures = { d: pool.submit(stop_machine, d) for d in running_dependents }
+
+                stopped = [ d for d, f in futures.items() if f.exception() is None ]
+                failed = { d: f.exception() for d, f in futures.items() if f.exception() is not None }
+
+                if failed:
+                    details = "\n".join(
+                        f"  {mid}\n{textwrap.indent(str(err).strip(), '    ')}"
+                        for mid, err in failed.items()
+                    )
+                    logging.error(
+                        f"Failed to shut down {len(failed)} of {len(running_dependents)} dependents:\n{details}"
+                    )
+
+                    raise RuntimeError(f"{len(failed)} dependent(s) failed to shut down.")
+
+            logging.info(
+                f"Dependents were shutdown in {time.time() - start_time:.2f} seconds."
+            )
+
+        backup_cmd = [
+            "proxmox-backup-client",
+            "backup",
+            *format_sources(job["sources"]),
+            "--backup-time",
+            str(int(time.time())),
+            "--backup-type",
+            "host",
+            "--backup-id",
+            str(job["id"]),
+        ]
+
+        result = subprocess.run(
+            backup_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
         )
 
-        with ThreadPoolExecutor() as pool:
-            futures = { d: pool.submit(stop_machine, d) for d in running_dependents }
+        pretty_command = " ".join(backup_cmd)
+        logging.info(f"Running backup command: {pretty_command}\n{result.stdout}")
 
-            stopped = [ d for d, f in futures.items() if f.exception() is None ]
-            failed = { d: f.exception() for d, f in futures.items() if f.exception() is not None }
+        if result.returncode != 0:
+            raise RuntimeError(f"Backup command failed with a nonzero return code.")
+        
+    finally:
+        if stopped:
+            dep_start_time = time.time()
 
-            if failed:
-                details = "\n".join(
-                    f"  {mid}\n{textwrap.indent(str(err).strip(), '    ')}"
-                    for mid, err in failed.items()
-                )
-                logging.error(
-                    f"Failed to shut down {len(failed)} of {len(running_dependents)} dependents:\n{details}"
-                )
+            logging.info(
+                f"Starting dependents ({len(stopped)}/{len(job['dependents'])} dependents)"
+            )
+            with ThreadPoolExecutor() as pool:
+                futures = { d: pool.submit(start_machine, d) for d in stopped }
 
-                raise RuntimeError(f"{len(failed)} dependent(s) failed to shut down.")
+                failed = { d: f.exception() for d, f in futures.items() if f.exception() is not None }
 
-        logging.info(
-            f"Dependents were shutdown in {time.time() - start_time:.2f} seconds."
-        )
+                if failed:
+                    details = "\n".join(
+                        f"  {mid}\n{textwrap.indent(str(err).strip(), '    ')}"
+                        for mid, err in failed.items()
+                    )
+                    logging.error(
+                        f"Failed to start {len(failed)} of {len(stopped)} dependents:\n{details}"
+                    )
 
-    backup_cmd = [
-        "proxmox-backup-client",
-        "backup",
-        *format_sources(job["sources"]),
-        "--backup-time",
-        str(int(time.time())),
-        "--backup-type",
-        "host",
-        "--backup-id",
-        str(job["id"]),
-    ]
+                    raise RuntimeError(f"{len(failed)} dependent(s) failed to start.")
 
-    result = subprocess.run(
-        backup_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-
-    pretty_command = " ".join(backup_cmd)
-    logging.info(f"Running backup command: {pretty_command}\n{result.stdout}")
-
-    if result.returncode != 0:
-        raise RuntimeError(f"Backup command failed with a nonzero return code.")
-
-    if running_dependents:
-        dep_start_time = time.time()
-
-        logging.info(
-            f"Starting dependents ({len(running_dependents)}/{len(job['dependents'])} dependents)"
-        )
-        with ThreadPoolExecutor() as pool:
-            futures = { d: pool.submit(start_machine, d) for d in running_dependents }
-
-            failed = { d: f.exception() for d, f in futures.items() if f.exception() is not None }
-
-            if failed:
-                details = "\n".join(
-                    f"  {mid}\n{textwrap.indent(str(err).strip(), '    ')}"
-                    for mid, err in failed.items()
-                )
-                logging.error(
-                    f"Failed to start {len(failed)} of {len(running_dependents)} dependents:\n{details}"
-                )
-
-                raise RuntimeError(f"{len(failed)} dependent(s) failed to start.")
-
-        logging.info(
-            f"Dependents were started in {time.time() - dep_start_time:.2f} seconds."
-        )
+            logging.info(
+                f"Dependents were started in {time.time() - dep_start_time:.2f} seconds."
+            )
 
     logging.info(
         f"Backup job '{job['id']}' completed in {time.time() - start_time:.2f} seconds."

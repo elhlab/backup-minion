@@ -6,9 +6,12 @@
 import os
 import string
 import subprocess
+import textwrap
 import time
 import logging
+
 from typing import Literal, Union, TypedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
@@ -332,8 +335,23 @@ def run_backup_job(job: BackupJob):
         logging.info(
             f"Stopping running dependents ({len(running_dependents)} running dependents)"
         )
-        for dependent in running_dependents:
-            stop_machine(dependent)
+
+        with ThreadPoolExecutor() as pool:
+            futures = { d: pool.submit(stop_machine, d) for d in running_dependents }
+
+            stopped = [ d for d, f in futures.items() if f.exception() is None ]
+            failed = { d: f.exception() for d, f in futures.items() if f.exception() is not None }
+
+            if failed:
+                details = "\n".join(
+                    f"  {mid}\n{textwrap.indent(str(err).strip(), '    ')}"
+                    for mid, err in failed.items()
+                )
+                logging.error(
+                    f"Failed to shut down {len(failed)} of {len(running_dependents)} dependents:\n{details}"
+                )
+
+                raise RuntimeError(f"{len(failed)} dependent(s) failed to shut down.")
 
         logging.info(
             f"Dependents were shutdown in {time.time() - start_time:.2f} seconds."
@@ -370,8 +388,21 @@ def run_backup_job(job: BackupJob):
         logging.info(
             f"Starting dependents ({len(running_dependents)}/{len(job['dependents'])} dependents)"
         )
-        for dependent in running_dependents:
-            start_machine(dependent)
+        with ThreadPoolExecutor() as pool:
+            futures = { d: pool.submit(start_machine, d) for d in running_dependents }
+
+            failed = { d: f.exception() for d, f in futures.items() if f.exception() is not None }
+
+            if failed:
+                details = "\n".join(
+                    f"  {mid}\n{textwrap.indent(str(err).strip(), '    ')}"
+                    for mid, err in failed.items()
+                )
+                logging.error(
+                    f"Failed to start {len(failed)} of {len(running_dependents)} dependents:\n{details}"
+                )
+
+                raise RuntimeError(f"{len(failed)} dependent(s) failed to start.")
 
         logging.info(
             f"Dependents were started in {time.time() - dep_start_time:.2f} seconds."

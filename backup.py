@@ -13,7 +13,10 @@ import logging
 from typing import Literal, Union, TypedDict
 from concurrent.futures import ThreadPoolExecutor
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError:
+    raise SystemExit("PyYAML is missing. Install it with: apt install python3-yaml")
 
 
 CONF_FILE = "./conf.yaml"

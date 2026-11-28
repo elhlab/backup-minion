@@ -15,13 +15,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
-logging.basicConfig(
-    level=os.environ.get("LOGLEVEL", "INFO").upper(), handlers=[logging.StreamHandler()]
-)
-
-for name in ["PBS_PASSWORD", "PBS_REPOSITORY", "PBS_FINGERPRINT"]:
-    if os.environ.get(name, None) is None:
-        raise ValueError(f"Missing required enviromental variable '{name}'")
 
 CONF_FILE = "./conf.yaml"
 VM_SHUTDOWN_TIMEOUT_SECONDS = 600
@@ -29,6 +22,16 @@ VM_SHUTDOWN_TIMEOUT_SECONDS = 600
 ALLOWED_ARCHIVE_TYPES = ["pxar", "img", "conf", "log"]
 ALLOWED_ARCHIVE_CHARS = string.ascii_letters + string.digits + "-_"
 
+for name in ["PBS_PASSWORD", "PBS_REPOSITORY", "PBS_FINGERPRINT"]:
+    if os.environ.get(name, None) is None:
+        raise ValueError(f"Missing required enviromental variable '{name}'")
+    
+logging.basicConfig(
+    level=os.environ.get("LOGLEVEL", "INFO").upper(),
+    handlers=[logging.StreamHandler()],
+    format="%(asctime)s %(levelname)-5s %(message)s",
+    datefmt="%H:%M:%S",
+)
 
 class BackupJob(TypedDict):
     id: int
@@ -116,7 +119,7 @@ def qm_status(
 
     if result.returncode != 0:
         if ensure_valid:
-            raise ValueError(f"Invalid virtual machine. '{vmid}' does not exist.")
+            raise ValueError(f"VM:{vmid} does not exist.")
 
         return None
 
@@ -135,7 +138,7 @@ def ct_status(
 
     if result.returncode != 0:
         if ensure_valid:
-            raise ValueError(f"Invalid container. '{ctid}' does not exist.")
+            raise ValueError(f"CT:{ctid} does not exist.")
 
         return None
 
@@ -157,7 +160,7 @@ def machine_status(machine_something: str, ensure_valid: bool = False):
 
 
 def qm_stop(vmid: int):
-    logging.info(f"Stopping virtual machine '{vmid}'")
+    logging.info(f"Shutting down VM:{vmid}")
     result = subprocess.run(
         [
             "qm",
@@ -172,12 +175,12 @@ def qm_stop(vmid: int):
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"Unable to stop virtual machine '{vmid}'. Received a nonzero return code.\n{result.stdout}"
+            f"'qm shutdown {vmid}' exited with code {result.returncode}.\n{result.stdout}"
         )
 
 
 def ct_stop(ctid: int):
-    logging.info(f"Stopping container '{ctid}'")
+    logging.info(f"Shutting down CT:{ctid}")
     result = subprocess.run(
         [
             "pct",
@@ -192,7 +195,7 @@ def ct_stop(ctid: int):
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"Unable to stop container '{ctid}'. Received a nonzero return code.\n{result.stdout}"
+            f"'pct shutdown {ctid}' exited with code {result.returncode}.\n{result.stdout}"
         )
 
 
@@ -211,7 +214,7 @@ def stop_machine(machine_something: str):
 
 
 def qm_start(vmid: int):
-    logging.info(f"Starting virtual machine '{vmid}'")
+    logging.info(f"Starting VM:{vmid}")
     result = subprocess.run(
         ["qm", "start", str(vmid)],
         stdout=subprocess.PIPE,
@@ -220,12 +223,12 @@ def qm_start(vmid: int):
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"Unable to start virtual machine '{vmid}'. Received a nonzero return code.\n{result.stdout}"
+            f"'qm start {vmid}' exited with code {result.returncode}.\n{result.stdout}"
         )
 
 
 def ct_start(ctid: int):
-    logging.info(f"Starting container '{ctid}'")
+    logging.info(f"Starting CT:{ctid}")
     result = subprocess.run(
         ["pct", "start", str(ctid)],
         stdout=subprocess.PIPE,
@@ -234,7 +237,7 @@ def ct_start(ctid: int):
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"Failed to start container '{ctid}'. Nonzero return code.\n{result.stdout}"
+            f"'pct start {ctid}' exited with code {result.returncode}.\n{result.stdout}"
         )
 
 
@@ -310,7 +313,7 @@ def load_config():
 
         jobs.append({"id": id, "sources": sources, "dependents": dependents})
 
-    logging.info(f"Loaded {len(jobs)} backup jobs from config.")
+    logging.info(f"Loaded {len(jobs)} backup job(s) from config.")
     return config, jobs
 
 
@@ -320,7 +323,7 @@ def format_sources(source: dict[str, str]) -> list[str]:
 
 def run_backup_job(job: BackupJob):
     logging.info(
-        f"Starting backup job '{job['id']}' with {len(job['dependents'])} dependents."
+        f"── Job '{job['id']}' ({len(job['dependents'])} dependent(s)) ──"
     )
 
     start_time = time.time()
@@ -334,10 +337,6 @@ def run_backup_job(job: BackupJob):
     stopped: list[str] = []
     try:
         if running_dependents:
-            logging.info(
-                f"Stopping running dependents ({len(running_dependents)} running dependents)"
-            )
-
             with ThreadPoolExecutor() as pool:
                 futures = { d: pool.submit(stop_machine, d) for d in running_dependents }
 
@@ -356,7 +355,7 @@ def run_backup_job(job: BackupJob):
                     raise RuntimeError(f"{len(failed)} dependent(s) failed to shut down.")
 
             logging.info(
-                f"Dependents were shutdown in {time.time() - start_time:.2f} seconds."
+                f"Dependents shut down in {time.time() - start_time:.2f}s"
             )
 
         backup_cmd = [
@@ -371,26 +370,36 @@ def run_backup_job(job: BackupJob):
             str(job["id"]),
         ]
 
+        logging.info(f"Running: {' '.join(backup_cmd)}")
+
+        backup_start_time = time.time()
         result = subprocess.run(
             backup_cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
+        backup_duration = time.time() - backup_start_time
 
-        pretty_command = " ".join(backup_cmd)
-        logging.info(f"Running backup command: {pretty_command}\n{result.stdout}")
+        output = "\n".join(line.rstrip() for line in result.stdout.strip().splitlines())
+        output = textwrap.indent(output, "    ")
+        if output:
+            output = "\n" + output
 
         if result.returncode != 0:
-            raise RuntimeError(f"Backup command failed with a nonzero return code.")
+            logging.error(
+                f"Backup failed after {backup_duration:.2f}s (exit code {result.returncode}){output}"
+            )
+            raise RuntimeError(
+                f"proxmox-backup-client exited with code {result.returncode}."
+            )
+
+        logging.info(f"Backup finished in {backup_duration:.2f}s{output}")
         
     finally:
         if stopped:
             dep_start_time = time.time()
 
-            logging.info(
-                f"Starting dependents ({len(stopped)}/{len(job['dependents'])} dependents)"
-            )
             with ThreadPoolExecutor() as pool:
                 futures = { d: pool.submit(start_machine, d) for d in stopped }
 
@@ -408,11 +417,11 @@ def run_backup_job(job: BackupJob):
                     raise RuntimeError(f"{len(failed)} dependent(s) failed to start.")
 
             logging.info(
-                f"Dependents were started in {time.time() - dep_start_time:.2f} seconds."
+                f"Dependents started in {time.time() - dep_start_time:.2f}s"
             )
 
     logging.info(
-        f"Backup job '{job['id']}' completed in {time.time() - start_time:.2f} seconds."
+        f"Job '{job['id']}' completed in {time.time() - start_time:.2f}s"
     )
 
 
@@ -424,13 +433,13 @@ def main():
         try:
             run_backup_job(job)
         except Exception:
-            logging.exception(f"Backup job '{job['id']}' failed.")
+            logging.exception(f"Job '{job['id']}' failed.")
             failed_jobs.append(job["id"])
 
     if failed_jobs:
         logging.error(
-            f"{len(failed_jobs)} of {len(jobs)} backup jobs failed: "
-            + ", ".join(map(str, failed_jobs))
+            f"{len(failed_jobs)} of {len(jobs)} backup job(s) failed: "
+            + ", ".join(f"'{job_id}'" for job_id in failed_jobs)
         )
         
         raise SystemExit(1)

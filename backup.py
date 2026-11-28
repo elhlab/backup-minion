@@ -414,13 +414,23 @@ def run_backup_job(job: BackupJob):
 
 
 def main():
-    try:
-        _, jobs = load_config()
-        for job in jobs:
+    _, jobs = load_config()
+
+    failed_jobs: list[int] = []
+    for job in jobs:
+        try:
             run_backup_job(job)
-    except Exception as e:
-        logging.exception("Backup process encountered an error.")
-        raise
+        except Exception:
+            logging.exception(f"Backup job '{job['id']}' failed.")
+            failed_jobs.append(job["id"])
+
+    if failed_jobs:
+        logging.error(
+            f"{len(failed_jobs)} of {len(jobs)} backup jobs failed: "
+            + ", ".join(map(str, failed_jobs))
+        )
+        
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

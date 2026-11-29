@@ -297,7 +297,8 @@ def load_config():
                         f"Job '{id}': Dependent '{dependent}' is not a valid machine identifier."
                     )
 
-                dependent_type, dependent_id = dependent.upper().split(":")
+                dependent = dependent.upper()
+                dependent_type, dependent_id = dependent.split(":")
                 if dependent_type not in ["VM", "CT"]:
                     raise ValueError(
                         f"Job '{id}': Dependent type '{dependent_type}' is not valid. Must be 'VM' or 'CT'."

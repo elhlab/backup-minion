@@ -10,6 +10,7 @@ import textwrap
 import time
 import logging
 
+from dataclasses import dataclass
 from typing import Literal, Union, TypedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -40,6 +41,11 @@ class BackupJob(TypedDict):
     id: int
     sources: dict[str, str]
     dependents: list[str]
+
+
+@dataclass
+class Config:
+    jobs: list[BackupJob]
 
 
 def qm_list() -> dict[str, tuple[int, str, Union[Literal["running", "stopped"], str]]]:
@@ -258,12 +264,11 @@ def start_machine(machine_something: str):
         )
 
 
-def load_config():
+def load_config() -> Config:
     with open(CONF_FILE, "r", encoding="utf8") as f:
         data = yaml.safe_load(f)
 
-    jobs: list[BackupJob] = []
-    config: dict[None, None] = {}
+    config: Config = Config([])
 
     for job in data["backup_jobs"]:
         id = job["id"]
@@ -315,10 +320,10 @@ def load_config():
 
                 dependents.append(dependent)
 
-        jobs.append({"id": id, "sources": sources, "dependents": dependents})
+        config.jobs.append({"id": id, "sources": sources, "dependents": dependents})
 
-    logging.info(f"Loaded {len(jobs)} backup job(s) from config.")
-    return config, jobs
+    logging.info(f"Loaded {len(config.jobs)} backup job(s) from config.")
+    return config
 
 
 def format_sources(source: dict[str, str]) -> list[str]:
@@ -430,10 +435,10 @@ def run_backup_job(job: BackupJob):
 
 
 def main():
-    _, jobs = load_config()
+    config = load_config()
 
     failed_jobs: list[int] = []
-    for job in jobs:
+    for job in config.jobs:
         try:
             run_backup_job(job)
         except Exception:
@@ -442,7 +447,7 @@ def main():
 
     if failed_jobs:
         logging.error(
-            f"{len(failed_jobs)} of {len(jobs)} backup job(s) failed: "
+            f"{len(failed_jobs)} of {len(config.jobs)} backup job(s) failed: "
             + ", ".join(f"'{job_id}'" for job_id in failed_jobs)
         )
         

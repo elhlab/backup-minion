@@ -48,6 +48,10 @@ At the end of a run, the log is mailed to `root`, with a subject indicating the 
 
 # See the readme for the rules.
 
+# Optional encryption defaults for all jobs
+encrypt: true
+keyfile: /etc/pve/priv/storage/pbs1.enc
+
 backup_jobs:
   - id: documents
     sources:
@@ -56,10 +60,15 @@ backup_jobs:
       - VM:100
       - CT:101
 
+    # uses its own key instead of the global one
+    keyfile: /root/backup-keys/documents.json
+
   - id: photos
     sources:
       photos.pxar: /tank/photos
       gallery.conf: /etc/gallery/gallery.conf
+
+    encrypt: false
     # dependents is optional
 ```
 

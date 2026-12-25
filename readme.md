@@ -67,6 +67,18 @@ backup_jobs:
 - **`sources`:** archive names mapped to paths on the host, e.g. `documents.pxar: /tank/documents`. The type is `pxar`, `img`, `conf` or `log`, and the name may only contain letters, digits, `-` and `_`. Which type fits what is explained under [Backup Content](https://pbs.proxmox.com/docs/terminology.html#backup-content) in the Proxmox Backup docs (`conf` and `log` are what it calls BLOBs). Every path must exist.
 - **`dependents`:** optional list of guests to shut down during the backup, written as `VM:<vmid>` or `CT:<ctid>`. Shutdown does not follow the listed order.
 
+## Encryption
+
+Backups can be encrypted with a `proxmox-backup-client` key file. Set `encrypt` and `keyfile` per job, or globally in `conf.yaml` to apply them to all jobs.
+
+```yaml
+encrypt: true
+keyfile: /etc/pve/priv/storage/<STORAGE-ID>.enc
+```
+
+Proxmox VE keeps the encryption key of each PBS storage in `/etc/pve/priv/storage/<STORAGE-ID>.enc`. This file is not password-protected, so you can reuse it directly. For a separate key, see [Encryption](https://pbs.proxmox.com/docs/backup-client.html#encryption) in the Proxmox Backup docs.
+
+If your key is password-protected, set `PBS_ENCRYPTION_PASSWORD` in `.env` (see [PBS Environment Variables](https://pbs.proxmox.com/docs/backup-client.html#environment-variables)).
 
 ## Environment variables
 

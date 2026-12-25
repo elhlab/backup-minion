@@ -10,8 +10,8 @@ import textwrap
 import time
 import logging
 
-from dataclasses import dataclass
-from typing import Literal, Union, TypedDict
+from dataclasses import dataclass, field
+from typing import Literal, Optional, Union, TypedDict
 from concurrent.futures import ThreadPoolExecutor
 
 try:
@@ -41,11 +41,14 @@ class BackupJob(TypedDict):
     id: int
     sources: dict[str, str]
     dependents: list[str]
+    keyfile: Optional[str]
+    encrypt: bool
 
 
 @dataclass
 class Config:
-    jobs: list[BackupJob]
+    jobs: list[BackupJob] = field(default_factory=list)
+    invalid_jobs: list[str] = field(default_factory=list)  # ids (or "#<n>" without a valid id) of jobs that failed to load
 
 
 def qm_list() -> dict[str, tuple[int, str, Union[Literal["running", "stopped"], str]]]:
@@ -264,65 +267,111 @@ def start_machine(machine_something: str):
         )
 
 
+def validate_path(value: object, ensure_file: bool = False) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Expected a non-empty path, got {value!r}.")
+
+    if not os.path.exists(value):
+        raise ValueError(f"'{os.path.abspath(value)}' does not exist.")
+
+    if ensure_file and not os.path.isfile(value):
+        raise ValueError(f"'{os.path.abspath(value)}' is not a file.")
+
+    return value
+
+
+def get_encryption(
+    settings: dict,
+    default_encrypt: bool = False,
+    default_keyfile: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
+    encrypt = settings.get("encrypt", default_encrypt)
+    if not isinstance(encrypt, bool):
+        raise ValueError("'encrypt' must be true or false.")
+
+    keyfile = settings.get("keyfile", default_keyfile)
+    if "keyfile" in settings:
+        try:
+            keyfile = validate_path(keyfile, ensure_file=True)
+        except ValueError as e:
+            raise ValueError(f"'keyfile': {e}") from e
+
+    if encrypt and (keyfile is None):
+        raise ValueError("'encrypt' is true but no 'keyfile' is set.")
+
+    if "keyfile" in settings and "encrypt" not in settings and not encrypt:
+        raise ValueError("'keyfile' is ignored because 'encrypt' is implicitly false; set 'encrypt' explicitly or remove 'keyfile'.")
+
+    return encrypt, keyfile
+
+
+def load_job(job: dict, g_encrypt: bool, g_keyfile: Optional[str]) -> BackupJob:
+    id = job["id"]
+
+    sources = {}
+    for archive, source in job["sources"].items():
+        archive_name, archive_type = os.path.splitext(archive)
+
+        if archive_type[1:] not in ALLOWED_ARCHIVE_TYPES:
+            raise ValueError(
+                f"Archive type '{archive_type}' is not allowed."
+            )
+
+        if any(char not in ALLOWED_ARCHIVE_CHARS for char in archive_name):
+            raise ValueError(
+                f"Archive name '{archive_name}' contains invalid characters."
+            )
+
+        sources[archive] = validate_path(source)
+
+    dependents: list[str] = []
+    if "dependents" in job:
+        for dependent in job["dependents"]:
+            if not isinstance(dependent, str):
+                raise ValueError(
+                    f"Dependent '{dependent}' is not a valid machine identifier."
+                )
+
+            dependent = dependent.upper()
+            dependent_type, dependent_id = dependent.split(":")
+            if dependent_type not in ["VM", "CT"]:
+                raise ValueError(
+                    f"Dependent type '{dependent_type}' is not valid. Must be 'VM' or 'CT'."
+                )
+
+            if any(char not in string.digits for char in dependent_id):
+                raise ValueError(
+                    f"Dependent id '{dependent_id}' is not a valid number."
+                )
+
+            status = machine_status(dependent)
+            if status is None:
+                raise ValueError(f"Dependent '{dependent}' does not exist.")
+
+            dependents.append(dependent)
+
+    encrypt, keyfile = get_encryption(job, g_encrypt, g_keyfile)
+
+    return {"id": id, "sources": sources, "dependents": dependents, "keyfile": keyfile, "encrypt": encrypt}
+
+
 def load_config() -> Config:
     with open(CONF_FILE, "r", encoding="utf8") as f:
         data = yaml.safe_load(f)
 
-    config: Config = Config([])
+    config = Config()
 
-    for job in data["backup_jobs"]:
-        id = job["id"]
+    g_encrypt, g_keyfile = get_encryption(data)
 
-        sources = {}
-        for archive, source in job["sources"].items():
-            archive_name, archive_type = os.path.splitext(archive)
+    for index, job in enumerate(data["backup_jobs"], start=1):
+        try:
+            config.jobs.append(load_job(job, g_encrypt, g_keyfile))
+        except Exception as e:
+            name = job.get("id", f"#{index}")
+            logging.error(f"Skipping job '{name}' ({type(e).__name__}):\n{textwrap.indent(str(e), '    ')}")
+            config.invalid_jobs.append(name)
 
-            if archive_type[1:] not in ALLOWED_ARCHIVE_TYPES:
-                raise ValueError(
-                    f"Job '{id}': Archive type '{archive_type}' is not allowed."
-                )
-
-            if any(char not in ALLOWED_ARCHIVE_CHARS for char in archive_name):
-                raise ValueError(
-                    f"Job '{id}': Archive name '{archive_name}' contains invalid characters."
-                )
-
-            if not os.path.exists(source):
-                raise ValueError(
-                    f"Job '{id}': Source path '{os.path.abspath(source)}' does not exist."
-                )
-
-            sources[archive] = source
-
-        dependents: list[str] = []
-        if "dependents" in job:
-            for dependent in job["dependents"]:
-                if not isinstance(dependent, str):
-                    raise ValueError(
-                        f"Job '{id}': Dependent '{dependent}' is not a valid machine identifier."
-                    )
-
-                dependent = dependent.upper()
-                dependent_type, dependent_id = dependent.split(":")
-                if dependent_type not in ["VM", "CT"]:
-                    raise ValueError(
-                        f"Job '{id}': Dependent type '{dependent_type}' is not valid. Must be 'VM' or 'CT'."
-                    )
-
-                if any(char not in string.digits for char in dependent_id):
-                    raise ValueError(
-                        f"Job '{id}': Dependent id '{dependent_id}' is not a valid number."
-                    )
-
-                status = machine_status(dependent)
-                if status is None:
-                    raise ValueError(f"Job '{id}': Dependent '{dependent}' does not exist.")
-
-                dependents.append(dependent)
-
-        config.jobs.append({"id": id, "sources": sources, "dependents": dependents})
-
-    logging.info(f"Loaded {len(config.jobs)} backup job(s) from config.")
+    logging.info(f"Loaded {len(config.jobs)} of {len(config.jobs) + len(config.invalid_jobs)} backup job(s) from config.")
     return config
 
 
@@ -377,7 +426,12 @@ def run_backup_job(job: BackupJob):
             "host",
             "--backup-id",
             str(job["id"]),
+            "--crypt-mode",
+            "encrypt" if job["encrypt"] else "none",
         ]
+
+        if job["encrypt"] and job["keyfile"]:
+            backup_cmd.extend(["--keyfile", job["keyfile"]])
 
         logging.info(f"Running: {' '.join(backup_cmd)}")
 
@@ -437,7 +491,7 @@ def run_backup_job(job: BackupJob):
 def main():
     config = load_config()
 
-    failed_jobs: list[int] = []
+    failed_jobs: list[str | int] = list(config.invalid_jobs)
     for job in config.jobs:
         try:
             run_backup_job(job)
@@ -447,7 +501,7 @@ def main():
 
     if failed_jobs:
         logging.error(
-            f"{len(failed_jobs)} of {len(config.jobs)} backup job(s) failed: "
+            f"{len(failed_jobs)} of {len(config.jobs) + len(config.invalid_jobs)} backup job(s) failed: "
             + ", ".join(f"'{job_id}'" for job_id in failed_jobs)
         )
         
